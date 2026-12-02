@@ -4,6 +4,12 @@ This fork maintains optional SMB downloads and the configured-cookie playback fi
 Cookie fix submitted upstream: [sproft/ytmusic-free-provider#100](https://github.com/sproft/ytmusic-free-provider/pull/100).
 The original project documentation follows; the SMB feature is specific to this fork.
 
+This fork includes upstream **1.2.4**: missing playlist IDs are preserved,
+greyed-out public playlists use the yt-dlp listing fallback, and older playlist
+cache entries are refreshed automatically. It requires **yt-dlp 2026.11.23 or
+newer** to handle YouTube's current JavaScript challenge. Docker builds install
+the provider's manifest requirements, so the image includes that extractor too.
+
 Signed-in playback keeps yt-dlp's default clients but excludes `web_embedded`.
 Some accounts receive URLs from that client which stop serving audio after roughly
 1 MiB without a PO token, even after refreshing the URL. Other default clients
@@ -266,7 +272,7 @@ Note the `sh -s --` separator, as with the watcher installer below; `curl ... | 
 
 > **No Docker in your shell?** On Home Assistant OS the watcher add-on route does not need Docker in your terminal: run `install_watcher_addon.sh` (see below), then install and start the **Provider Watcher** local add-on with Protection mode off. It injects the provider for you and keeps it installed across restarts.
 
-Then jump to step 4 below to add the provider in the MA UI, and see [WATCHER_ADDON.md](WATCHER_ADDON.md) (or the quick installer further down) to make the install survive HA restarts.
+Then jump to step 4 below to add the music source in the MA UI, and see [WATCHER_ADDON.md](WATCHER_ADDON.md) (or the quick installer further down) to make the install survive HA restarts.
 
 ### Manual install
 
@@ -307,9 +313,9 @@ docker restart "$MA"
 
 > **Important:** Restarting MA from the Home Assistant UI recreates the container from its image, wiping any files you copied in. Always use `docker restart` to preserve the provider files.
 
-### 4. Add the provider in MA
+### 4. Add the music source in MA
 
-Go to **Settings → Apps → Add** in the MA UI. You should see **"YouTube Music (Free)"** listed. No credentials are required for basic playback.
+Go to **Settings → Music sources → Add** in the MA UI. You should see **"YouTube Music (Free)"** listed there (it is a music source, so it does not appear under player providers). No credentials are required for basic playback.
 
 ### Adding more than one account
 
@@ -494,6 +500,8 @@ playlist links.)
 **Playlist shows "No playable items found"**
 - Ensure you are on the latest version of this provider (playlist support uses a yt-dlp fallback added after the initial release).
 - Very large playlists may take a few seconds to load as yt-dlp fetches the track list.
+- If the playlist still lists and opens in the UI but its URI ends at `playlist/` with nothing after it, YouTube's detail response carried no playlist id and earlier versions parsed that into an empty one. Which playlists that hits depends on the page layout YouTube serves, so a playlist can fail one day and work the next. 1.2.4 keeps the id the request was made with, and cached playlist lookups from older versions are refetched on first use, so no manual cache clear is needed.
+- If YouTube Music shows every entry of a playlist greyed out while the videos play on youtube.com, 1.2.4 reads the track list from YouTube's playlist page through yt-dlp instead, the same fallback that already fills in playlists YouTube Music returns incomplete. Background: [#103](https://github.com/sproft/ytmusic-free-provider/issues/103).
 
 **Album release years, and how often this provider calls YouTube**
 - Catalogue lookups (albums, artists, tracks, playlists) are cached: albums and tracks for 30 days, artists for 7, song radio for 1 day, playlists for 3 hours. Nothing about a released album changes, and the previous behaviour of re-fetching on every render was both slow and a good way to get rate-limited.

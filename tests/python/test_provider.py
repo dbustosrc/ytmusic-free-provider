@@ -1380,6 +1380,32 @@ def test_parse_playlist_falls_back_to_browse_id(provider):
     assert playlist.item_id == "VLPL456"
 
 
+def test_parse_playlist_falls_back_to_given_id_when_payload_has_none(provider):
+    playlist = provider._parse_playlist({"id": None, "title": "P"}, fallback_id="PL789")
+    assert playlist.item_id == "PL789"
+    mappings = list(playlist.provider_mappings)
+    assert [m.item_id for m in mappings] == ["PL789"]
+    assert [m.url for m in mappings] == [f"{ytm.YTM_DOMAIN}/playlist?list=PL789"]
+
+
+def test_parse_playlist_prefers_payload_id_over_given_id(provider):
+    playlist = provider._parse_playlist({"id": "PL123", "title": "P"}, fallback_id="PL789")
+    assert playlist.item_id == "PL123"
+
+
+@pytest.mark.parametrize("requested", ["VLPL789", "PL789"])
+def test_get_playlist_keeps_requested_id_when_payload_omits_it(provider, monkeypatch, requested):
+    client = MagicMock()
+    client.get_playlist = MagicMock(
+        return_value={"id": None, "title": "P", "author": "Channel", "trackCount": 3}
+    )
+    monkeypatch.setattr(provider, "_ytmusic", client)
+    playlist = asyncio.run(provider.get_playlist(requested))
+    assert playlist.item_id == "PL789"
+    assert [m.url for m in playlist.provider_mappings] == [f"{ytm.YTM_DOMAIN}/playlist?list=PL789"]
+    assert client.get_playlist.call_args.args[0] == requested
+
+
 def test_parse_playlist_owner_string(provider):
     playlist = provider._parse_playlist(
         {"id": "PL", "title": "P", "author": "Some User"}
@@ -3207,15 +3233,15 @@ def test_ytdlp_preroll_support_by_version(version, honours):
 @pytest.mark.parametrize(
     ("version", "can_stream"),
     [
-        # Everything at or below stable 2026.07.04 defaults to android_vr,
-        # whose URLs stop serving after ~1 MiB since 2026-08-17.
+        # Old client and JavaScript solvers no longer resolve playable audio.
         ("2026.07.04", False),
         ("2025.12.08", False),
-        # The nightly that dropped android_vr from the defaults, and anything
-        # after it (nightlies carry a fourth timestamp segment).
-        ("2026.08.18.122307", True),
-        ("2026.08.18", True),
-        ("2026.09.01", True),
+        ("2026.08.18.122307", False),
+        ("2026.08.18", False),
+        ("2026.10.21", False),
+        ("2026.11.22.232654", False),
+        ("2026.11.23", True),
+        ("2026.11.23.123456", True),
         # Unreadable versions fail towards "fine": this check only gates a
         # warning, and the 403 still surfaces on its own.
         ("", True),
@@ -3233,7 +3259,7 @@ def test_install_packages_requests_the_playback_floor(provider):
 
     pip does not upgrade an already-satisfied requirement, so the floor in
     _install_packages is the only mechanism that moves existing installs off
-    the android_vr-era yt-dlp. See yt-dlp/yt-dlp#17461.
+    a version with the current JavaScript challenge fix. See yt-dlp/yt-dlp#18123.
     """
     requested = []
 
@@ -3247,9 +3273,7 @@ def test_install_packages_requests_the_playback_floor(provider):
     finally:
         ytm.install_package = original
     assert requested[0] == ytm.MIN_YTDLP_REQUIREMENT
-    # The floor names a pre-release on purpose: PEP 440 only lets pip resolve
-    # pre-releases when the specifier itself contains one, and the fixed
-    # yt-dlp currently only exists as a nightly.
+    # Existing installations must upgrade past the broken solver.
     assert ">=" in ytm.MIN_YTDLP_REQUIREMENT
     version_floor = ytm.MIN_YTDLP_REQUIREMENT.partition(">=")[2]
     parsed_floor = tuple(int(p) for p in version_floor.split(".")[:3])
@@ -3330,6 +3354,7 @@ def test_installed_ytdlp_is_new_enough_for_the_preroll_fix():
     """
     yt_dlp = pytest.importorskip("yt_dlp")
     version = yt_dlp.version.__version__
+    assert ytm._ytdlp_can_stream(version), f"installed yt-dlp {version} lacks the current solver fix"
     assert ytm._ytdlp_honours_preroll(version), (
         f"installed yt-dlp {version} predates ad-derived available_at; the "
         "pre-roll wait is disabled and the live canary cannot see issue #51"
@@ -4345,6 +4370,15 @@ def test_track_caches_carry_the_parser_version(method):
     assert args.get("cache_checksum") == ytm.TRACK_CACHE_VERSION
 
 
+@pytest.mark.parametrize("method", ["get_playlist", "get_playlist_tracks"])
+def test_playlist_caches_carry_the_playlist_version(method):
+    from ytmusic_free import YoutubeMusicFreeProvider
+
+    args = getattr(YoutubeMusicFreeProvider, method).__ma_cache__
+    assert ytm.PLAYLIST_CACHE_VERSION
+    assert args.get("cache_checksum") == ytm.PLAYLIST_CACHE_VERSION
+
+
 @pytest.mark.parametrize("method", ["get_album", "get_artist", "get_artist_albums"])
 def test_album_and_artist_caches_survive_a_track_parser_bump(method):
     """The album-year lookup runs get_album up to 40 times per page (#53).
@@ -4723,6 +4757,28 @@ def test_is_private_playlist_id_false(playlist_id):
     assert not ytm._is_private_playlist_id(playlist_id)
 
 
+def test_get_playlist_tracks_fills_from_ytdlp_when_no_entry_is_playable(provider):
+    mock = MagicMock()
+    mock.get_playlist = MagicMock(return_value={
+        "id": None, "trackCount": 2,
+        "tracks": [{"videoId": None, "title": f"Folge {number}",
+                    "artists": [{"id": "UC1", "name": "A"}], "isAvailable": False}
+                   for number in (1, 2)],
+    })
+    provider._ytmusic = mock
+    seen = {}
+
+    async def fallback(playlist_id, seed_video_id=None):
+        seen["playlist_id"] = playlist_id
+        seen["seed"] = seed_video_id
+        return [provider._minimal_track(track_id) for track_id in ("dlp_1", "dlp_2")]
+
+    provider._get_playlist_tracks_via_ytdlp = fallback
+    tracks = asyncio.run(provider.get_playlist_tracks("PLgreyed"))
+    assert [track.item_id for track in tracks] == ["dlp_1", "dlp_2"]
+    assert seen == {"playlist_id": "PLgreyed", "seed": None}
+
+
 def test_get_playlist_tracks_lm_undercount_never_runs_ytdlp(provider):
     """YouTube's reported count for LM includes unavailable entries, so the
     undercount test is chronically true there. The fill-the-gap fallback must
@@ -4753,6 +4809,19 @@ def test_get_playlist_tracks_lm_undercount_never_runs_ytdlp(provider):
     tracks = asyncio.run(provider.get_playlist_tracks("LM"))
 
     assert [track.item_id for track in tracks] == ["liked_1", "liked_2"]
+
+
+def test_get_playlist_tracks_private_with_nothing_playable_never_runs_ytdlp(provider):
+    mock = MagicMock()
+    mock.get_playlist = MagicMock(return_value={
+        "trackCount": 1,
+        "tracks": [{"videoId": None, "title": "Gone", "isAvailable": False}],
+    })
+    provider._ytmusic = mock
+    provider._get_playlist_tracks_via_ytdlp = MagicMock(
+        side_effect=AssertionError("yt-dlp fallback should not run")
+    )
+    assert asyncio.run(provider.get_playlist_tracks("LM")) == []
 
 
 def test_get_playlist_tracks_lm_failure_raises_instead_of_going_empty(provider):

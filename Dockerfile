@@ -20,4 +20,17 @@ COPY ytmusic_free/ /tmp/ytmusic_free
 RUN DST_DIR="$( /app/venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))' )/music_assistant/providers/ytmusic_free" && \
     rm -rf "$DST_DIR" && \
     mv /tmp/ytmusic_free "$DST_DIR"
-RUN /app/venv/bin/uv pip install --python /app/venv/bin/python --no-cache 'smbprotocol==1.17.0'
+RUN /app/venv/bin/python - <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import sys
+import sysconfig
+
+manifest = Path(sysconfig.get_path("purelib")) / "music_assistant/providers/ytmusic_free/manifest.json"
+requirements = json.loads(manifest.read_text())["requirements"]
+subprocess.run(
+    ["/app/venv/bin/uv", "pip", "install", "--python", sys.executable, "--no-cache", *requirements],
+    check=True,
+)
+PY

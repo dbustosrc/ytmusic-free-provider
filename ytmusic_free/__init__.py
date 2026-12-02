@@ -24,7 +24,7 @@ from __future__ import annotations
 # never reach an install. And Music Assistant would throw it away anyway:
 # ProviderManifest has no version field and mashumaro drops unknown keys, so the
 # manifest object handed to the provider never carries one. See issue #68.
-__version__ = "1.2.3-smb.3"
+__version__ = "1.2.4-smb.1"
 
 import asyncio
 import importlib
@@ -159,26 +159,15 @@ STREAM_YIELD_SIZE = 64 * 1024
 # and the failure. Failing at once at least skips to the next track promptly.
 MAX_PREROLL_WAIT = 45.0
 
-# The oldest yt-dlp that can still stream at all. YouTube killed the
-# android_vr client on 2026-08-17: its URLs serve at most ~1 MiB in total and
-# then answer 403 to every request, bounded or not, paced or not (all of it
-# measured 2026-08-19), so no fetch strategy on this side can play a full
-# track from them. yt-dlp dropped android_vr from its default clients in
-# nightly 2026.08.18 (yt-dlp/yt-dlp#17461); those defaults extract via
-# visionos, verified the same day to serve whole files with no PO token.
-#
-# The ``.dev0`` spelling is load-bearing twice over: it is the version PyPI
-# actually carries for the nightly, and PEP 440 only lets pip consider
-# pre-releases when the specifier itself names one, so this floor installs
-# nightlies without any --pre flag. Replace with the next stable release once
-# one exists above it.
-MIN_YTDLP_REQUIREMENT = "yt-dlp[default]>=2026.8.18.122307.dev0"
+# Older extractors fail YouTube's November 2026 n challenge and return no
+# audio formats. Stable 2026.11.23 fixes it (yt-dlp/yt-dlp#18123).
+MIN_YTDLP_REQUIREMENT = "yt-dlp[default]>=2026.11.23"
 
 # The same floor as a comparable date tuple, for warning at stream time when
 # the *imported* module is still older: install_package upgrades the package
 # on disk, but a Python process that already imported yt_dlp keeps the old
 # module until Music Assistant restarts.
-MIN_YTDLP_VERSION_FOR_PLAYBACK = (2026, 8, 18)
+MIN_YTDLP_VERSION_FOR_PLAYBACK = (2026, 11, 23)
 
 # ``available_at`` first appeared in yt-dlp 2025.08.20, but it only became
 # ad-derived in 2025.12.08. On the releases in between it is a flat six seconds
@@ -215,6 +204,9 @@ RADIO_PLAYLIST_LIMIT = 100
 # playback and refill, so it only ever affects what you are looking at, never
 # what you are hearing. Same figure the official ytmusic provider uses.
 PLAYLIST_TRACKS_CACHE_TTL = 3 * 3600
+
+# Retire playlist lookups parsed before the missing-id/greyed-out fixes (#103).
+PLAYLIST_CACHE_VERSION = "2"
 
 # Catalogue metadata: an album's title, artwork and release year do not change
 # after it is published, and an artist's discography changes a few times a year
@@ -2338,7 +2330,11 @@ class YoutubeMusicFreeProvider(MusicProvider):
             podcast_id or episode_obj.get("playlistId") or "unknown",
         )
 
-    @use_cache(PLAYLIST_TRACKS_CACHE_TTL, allow_expired_cache=True)
+    @use_cache(
+        PLAYLIST_TRACKS_CACHE_TTL,
+        allow_expired_cache=True,
+        cache_checksum=PLAYLIST_CACHE_VERSION,
+    )
     async def get_playlist(self, prov_playlist_id: str) -> Playlist:
         """Get full playlist details by id."""
         try:
@@ -2347,7 +2343,10 @@ class YoutubeMusicFreeProvider(MusicProvider):
             )
             if not playlist_obj:
                 raise MediaNotFoundError(f"Playlist {prov_playlist_id} not found")
-            return self._parse_playlist(playlist_obj)
+            # Search uses VLPL... while library sync uses the bare playlist id.
+            return self._parse_playlist(
+                playlist_obj, fallback_id=_strip_browse_prefix(prov_playlist_id)
+            )
         except MediaNotFoundError:
             raise
         except Exception as err:  # noqa: BLE001 - degrade to the yt-dlp fallback
@@ -2466,7 +2465,11 @@ class YoutubeMusicFreeProvider(MusicProvider):
             )
         return self._drop_ai_tracks(result, f"mix {playlist_id}")
 
-    @use_cache(PLAYLIST_TRACKS_CACHE_TTL, allow_expired_cache=True)
+    @use_cache(
+        PLAYLIST_TRACKS_CACHE_TTL,
+        allow_expired_cache=True,
+        cache_checksum=PLAYLIST_CACHE_VERSION,
+    )
     async def get_playlist_tracks(self, prov_playlist_id: str, page: int = 0) -> list[Track]:
         """Return playlist tracks for the given playlist id.
 
@@ -2523,7 +2526,7 @@ class YoutubeMusicFreeProvider(MusicProvider):
             # entries, so every liked-songs fetch warned about a "missing"
             # playlist that was read just fine (issue #82).
             if not _is_private_playlist_id(prov_playlist_id) and (
-                not tracks_raw
+                not result
                 or (expected_count is not None and len(tracks_raw) < expected_count)
             ):
                 # A radio id cannot be opened without a seed video. When we
@@ -3940,12 +3943,11 @@ class YoutubeMusicFreeProvider(MusicProvider):
             if not self._warned_stale_ytdlp and not _ytdlp_can_stream(ytdlp_version):
                 self._warned_stale_ytdlp = True
                 self.logger.warning(
-                    "yt-dlp %s still extracts through the android_vr client, "
-                    "which YouTube shut down on 2026-08-17: its URLs stop "
-                    "serving after ~1 MiB, so every track dies mid-stream. "
+                    "yt-dlp %s predates the current YouTube JavaScript "
+                    "challenge fix and may return no playable formats. "
                     "The provider requests %s at startup; restart Music "
                     "Assistant so the upgrade is picked up, or run "
-                    "pip install -U --pre 'yt-dlp[default]' in the container.",
+                    "pip install -U 'yt-dlp[default]' in the container.",
                     ytdlp_version,
                     MIN_YTDLP_REQUIREMENT,
                 )
@@ -4254,13 +4256,22 @@ class YoutubeMusicFreeProvider(MusicProvider):
             artist.metadata.images = self._parse_thumbnails(artist_obj["thumbnails"])
         return artist
 
-    def _parse_playlist(self, playlist_obj: dict, *, keep_small_frame: bool = False) -> Playlist:
+    def _parse_playlist(
+        self,
+        playlist_obj: dict,
+        *,
+        keep_small_frame: bool = False,
+        fallback_id: str | None = None,
+    ) -> Playlist:
         """Parse a YTM playlist dict into a Playlist model object.
 
         ``keep_small_frame`` is for home feed cards (issue #96). Elsewhere a
         playlist whose only cover is a video frame gets Music Assistant's
         generated collage instead, but a recommendation card gets no collage,
         so there the frame beats no artwork at all.
+
+        ``fallback_id`` preserves the requested playlist when YouTube's header
+        omits its id, even though the playlist itself is available (issue #103).
         """
         # ytmusicapi uses different key names depending on context:
         #   get_playlist()  → "id"
@@ -4269,7 +4280,9 @@ class YoutubeMusicFreeProvider(MusicProvider):
         playlist_id = (
             playlist_obj.get("id")
             or playlist_obj.get("playlistId")
-            or playlist_obj.get("browseId", "")
+            or playlist_obj.get("browseId")
+            or fallback_id
+            or ""
         )
         # ytmusicapi sends the title as None when a home feed card has none.
         playlist_name = playlist_obj.get("title") or "Unknown Playlist"
@@ -4537,7 +4550,7 @@ class YoutubeMusicFreeProvider(MusicProvider):
         )
 
     async def _install_packages(self) -> None:
-        """Install required packages, upgrading yt-dlp past the android_vr cutoff.
+        """Install required packages, enforcing the current playback version floor.
 
         The yt-dlp requirement carries the MIN_YTDLP_REQUIREMENT floor rather
         than a bare name, and that difference is what actually delivers the

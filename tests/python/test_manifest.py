@@ -85,6 +85,15 @@ def test_manifest_yt_dlp_requirement_is_the_runtime_requirement(manifest):
     assert requirement == ytm.MIN_YTDLP_REQUIREMENT
 
 
+def test_manifest_requires_the_current_youtube_solver(manifest):
+    import ytmusic_free as ytm
+
+    requirement = next(r for r in manifest["requirements"] if r.startswith("yt-dlp"))
+    floor = tuple(int(p) for p in requirement.partition(">=")[2].split(".")[:3])
+    assert floor >= (2026, 11, 23)
+    assert ytm.MIN_YTDLP_VERSION_FOR_PLAYBACK >= (2026, 11, 23)
+
+
 def test_manifest_documentation_url_present(manifest):
     assert manifest.get("documentation", "").startswith("https://")
 

@@ -113,7 +113,7 @@ def test_build_auth_headers_rejects_cookie_with_no_extractable_sapisid(provider,
     # __Secure-3PAPISID present in the string but only as a substring,
     # never as its own `name=value` pair.
     _forbid_open(monkeypatch)
-    with pytest.raises(ValueError, match="SAPISID"):
+    with pytest.raises(ValueError, match="__Secure-3PAPISID"):
         provider._build_auth_headers("note=__Secure-3PAPISID-mention; SID=abc")
 
 
@@ -1705,6 +1705,7 @@ def test_get_config_entries_returns_expected_keys():
     assert keys == [
         ytm.CONF_AUTH_TYPE,
         ytm.CONF_COOKIE,
+        ytm.CONF_COOKIE_PLAYBACK_FALLBACK,
         ytm.CONF_BRAND_ACCOUNT,
         ytm.CONF_AUTH_USER,
         ytm.CONF_PREFER_AUDIO_QUALITY,
@@ -1759,7 +1760,7 @@ def test_instance_get_config_entries_needs_no_init(provider):
     config reads, and no async-init state."""
     provider._ytmusic = None
     entries = asyncio.run(provider.get_config_entries())
-    assert len(entries) == 14
+    assert len(entries) == 15
 
 
 # ---------------------------------------------------------------------------

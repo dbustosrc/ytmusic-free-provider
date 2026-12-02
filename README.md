@@ -10,11 +10,11 @@ cache entries are refreshed automatically. It requires **yt-dlp 2026.11.23 or
 newer** to handle YouTube's current JavaScript challenge. Docker builds install
 the provider's manifest requirements, so the image includes that extractor too.
 
-Signed-in playback keeps yt-dlp's default clients but excludes `web_embedded`.
-Some accounts receive URLs from that client which stop serving audio after roughly
-1 MiB without a PO token, even after refreshing the URL. Other default clients
-can serve the same full-quality audio. Anonymous playback keeps the unmodified
-defaults. See [yt-dlp #17989](https://github.com/yt-dlp/yt-dlp/issues/17989).
+Playback is anonymous by default, including when a cookie is used for library
+sync. The optional **Use browser cookie when anonymous playback is blocked**
+setting retries with a verified personal-account cookie only after YouTube's bot
+check, then reuses it for one hour. That path excludes `web_embedded`, HLS and
+Premium AAC (itag 141); anonymous playback keeps yt-dlp's default clients.
 
 ## Background downloads to SMB (this fork)
 
@@ -491,6 +491,11 @@ playlist links.)
 **Track fails to play / `UnplayableMediaError`**
 - yt-dlp may need updating: run `pip install -U yt-dlp` inside the MA container.
 - Some tracks are region-locked or removed and cannot be streamed.
+
+**YouTube asks to confirm you are not a bot**
+- With **Browser cookie**, you can enable **Use browser cookie when anonymous playback is blocked**. It is off by default and only retries this specific bot check with a cookie verified at startup. A successful retry allows cookie playback for one hour; other failures do not activate it. Cookie failures return to anonymous playback.
+- This is only supported for a personal account with account index 0. Brand accounts and other account indices still play anonymously because yt-dlp cannot select those identities from these settings.
+- Using an authenticated account for unofficial playback can expose it to restrictions or suspension by YouTube. Enable the fallback only if you accept that account risk; it does not guarantee protection. Cookies stay in memory and are sent only to YouTube over HTTPS, not as a global media-CDN header.
 
 **Tracks skipped with `ytmusic is not available`**
 - Some third-party tools (for example [Beatify](https://github.com/mholzi/beatify)) hand the server links in the form `ytmusic://track/<id>`. The server routes a media link by its scheme prefix, and `ytmusic://` belongs to the official premium YouTube Music provider. When that provider is not installed, the queue drops the item and logs `Skipping ytmusic://track/<id>: ytmusic is not available`.

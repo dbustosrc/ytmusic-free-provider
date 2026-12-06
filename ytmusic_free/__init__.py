@@ -24,7 +24,7 @@ from __future__ import annotations
 # never reach an install. And Music Assistant would throw it away anyway:
 # ProviderManifest has no version field and mashumaro drops unknown keys, so the
 # manifest object handed to the provider never carries one. See issue #68.
-__version__ = "1.2.4-smb.2"
+__version__ = "1.2.4-smb.3"
 
 import asyncio
 import importlib
@@ -4611,7 +4611,10 @@ class YoutubeMusicFreeProvider(MusicProvider):
         take browsing down with it (and the import checks below still stop a
         genuinely absent package).
         """
-        for pkg in (MIN_YTDLP_REQUIREMENT, "ytmusicapi"):
+        # Community requirements belong to MA's isolated dependency directory,
+        # never its server environment. Legacy embedded installs retain their updater.
+        community = getattr(getattr(self.manifest, "tier", None), "value", None) == "community"
+        for pkg in (() if community else (MIN_YTDLP_REQUIREMENT, "ytmusicapi")):
             try:
                 await install_package(pkg)
             except Exception as err:  # noqa: BLE001 - degrade to what's installed

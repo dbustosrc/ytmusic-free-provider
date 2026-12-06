@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import aclosing, suppress
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -108,6 +109,8 @@ class PlaybackCache:
             sys.executable, str(Path(__file__).with_name("cache_reader.py")),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
+            # MA adds community dependencies to sys.path only in its own process.
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
         )
         self.processes.add(process)
         reader_task = asyncio.current_task()

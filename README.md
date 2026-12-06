@@ -1,5 +1,21 @@
 # YouTube Music (Free) Provider
 
+## External provider on Music Assistant 2.11
+
+Music Assistant 2.11 can load this fork independently of its server image using
+its native local provider loader. Place `ytmusic_free/` in a persistent directory
+mounted read-only at `/providers`, set `PYTHONDEVMODE=1`, and pass
+`--dev-providers-dir /providers` to the official server image. Keep the existing
+`/data` volume and provider domain/instance: settings, library references and
+the SQLite download/cache index remain in place.
+
+This local development-provider route does not require admission to the public
+community catalog. It enables the server's development mode; the provider is
+registered as community-maintained, but is not installed or updated through the
+public catalog. Update its files deliberately from this repository. MA installs
+manifest requirements into its persistent community dependency directory without
+changing server packages. Existing embedded-image installations remain supported.
+
 This fork maintains optional SMB downloads and the configured-cookie playback fix.
 Cookie fix submitted upstream: [sproft/ytmusic-free-provider#100](https://github.com/sproft/ytmusic-free-provider/pull/100).
 The original project documentation follows; the SMB feature is specific to this fork.

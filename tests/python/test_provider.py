@@ -3281,6 +3281,16 @@ def test_install_packages_requests_the_playback_floor(provider):
     assert parsed_floor >= ytm.MIN_YTDLP_VERSION_FOR_PLAYBACK
 
 
+def test_community_provider_does_not_install_into_server_environment(provider, monkeypatch):
+    provider.manifest = types.SimpleNamespace(tier=types.SimpleNamespace(value="community"))
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Community dependencies must be installed by Music Assistant")
+
+    monkeypatch.setattr(ytm, "install_package", forbidden)
+    asyncio.run(provider._install_packages())
+
+
 def _yt_dlp_stub_reporting(version):
     """A fake yt_dlp module that reports ``version`` and resolves one format."""
     import types

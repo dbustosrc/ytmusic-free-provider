@@ -172,6 +172,29 @@ def test_lookup_only_reads_sqlite_and_cooldown_skips_io(tmp_path):
     assert asyncio.run(playback.lookup(VIDEO)) is None
 
 
+def test_reader_inherits_external_dependency_path(monkeypatch, tmp_path):
+    dependencies = tmp_path / "community_deps"
+    dependencies.mkdir()
+    (dependencies / "smbclient.py").write_text(
+        "import io\nfrom types import SimpleNamespace\n"
+        "def stat(*args,**kwargs): return SimpleNamespace(st_size=5,st_mtime_ns=123)\n"
+        "def open_file(*args,**kwargs): return io.BytesIO(b'audio')\n"
+        "def reset_connection_cache(**kwargs): pass\n"
+    )
+    monkeypatch.syspath_prepend(str(dependencies))
+    manager = manager_for_test(MemoryStore(), tmp_path)
+    manager.store.options = {"username": "synthetic", "password": "synthetic"}
+
+    async def read_external():
+        playback = cache.PlaybackCache(manager)
+        try:
+            return b"".join([part async for part in playback.remote(entry())])
+        finally:
+            await playback.stop()
+
+    assert asyncio.run(read_external()) == b"audio"
+
+
 def test_timeout_kills_smb_process_without_waiting_for_library(monkeypatch, tmp_path):
     async def run():
         manager = manager_for_test(MemoryStore(), tmp_path)
